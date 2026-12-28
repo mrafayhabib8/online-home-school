@@ -1,0 +1,36 @@
+name: Deploy Online Home School to Pages
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract site from zip
+        run: |
+          mkdir -p extracted _site
+          unzip -q -o online-home-school-github.zip -d extracted
+          index=$(find extracted -iname index.html | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          echo "Found index: $index"
+          if [ -z "$index" ]; then echo "No index.html found in zip"; find extracted -maxdepth 3 -type f; exit 1; fi
+          src=$(dirname "$index")
+          cp -a "$src"/. _site/
+          ls -la _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
