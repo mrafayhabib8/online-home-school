@@ -27,13 +27,12 @@ jobs:
           mkdir -p extracted _site
           unzip -q -o online-home-school-github.zip -d extracted
           cd extracted/online-home-school
-          echo "=== @hatch imports ==="
+          echo "=== @hatch imports / FIELDS / setupPwa ==="
           grep -RIn "@hatch" client/src client/build.mjs || true
-          echo "=== main.tsx / api.ts / theme.css ==="
+          grep -n "FIELDS" client/src/App.tsx | head -n 40 || true
+          grep -n -A 40 "function setupPwa\|setupPwa =" client/src/App.tsx | head -n 80 || true
           cat client/src/main.tsx
-          cat client/src/api.ts 2>/dev/null || true
-          head -n 40 client/src/theme.css
-          cat bunfig.toml 2>/dev/null || true
+          cat client/src/api.ts
           python3 - <<'PY'
           import json, os, re
           names = set()
@@ -53,6 +52,7 @@ jobs:
           print('hatch names', names)
           os.makedirs('hatch-stub', exist_ok=True)
           stub = """
+          import { QueryClient } from '@tanstack/react-query';
           function makeStub(){
             const fn = function(){ return stub; };
             const stub = new Proxy(fn, {
@@ -68,16 +68,29 @@ jobs:
           }
           const __stub = makeStub();
           export default __stub;
+          export const spaceQueryClient = new QueryClient({ defaultOptions: { queries: { retry: 1 } } });
+          export function SafeAreaTopScrim(){ return null; }
+          export function createActionClient(){
+            return new Proxy({}, { get: function(t, action){
+              return async function(args){
+                const r = await fetch('./actions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: String(action), args: args }) });
+                if (!r.ok) throw new Error('Server actions are not available on GitHub Pages (' + r.status + ')');
+                return r.json();
+              };
+            }});
+          }
           """
+          known = {'spaceQueryClient', 'SafeAreaTopScrim', 'createActionClient', 'actionFields'}
           for n in sorted(names):
-              if re.match(r'^[A-Za-z_$][\w$]*$', n):
+              if n not in known and re.match(r'^[A-Za-z_$][\w$]*$', n):
                   stub += 'export const ' + n + ' = __stub;\n'
           open('hatch-stub/index.js', 'w').write(stub)
+          open('hatch-stub/fields.js', 'w').write('export function actionFields(){ return {}; } export default actionFields;\n')
           open('hatch-stub/build.js', 'w').write('export async function buildClient(){ throw new Error("stub"); } export default buildClient;\n')
-          exports = {'.': './index.js', './build': './build.js', './client': './index.js', './server': './index.js'}
+          exports = {'.': './index.js', './build': './build.js', './client': './index.js', './server': './index.js', './fields': './fields.js'}
           for s in subs:
               key = '.' + s[len('@hatch/space-sdk'):]
-              if key != '.':
+              if key not in exports and key != '.':
                   exports[key] = './index.js'
           json.dump({'name': '@hatch/space-sdk', 'version': '0.0.0', 'type': 'module', 'exports': exports, 'main': './index.js'}, open('hatch-stub/package.json', 'w'))
           pkg = json.load(open('package.json'))
@@ -109,20 +122,14 @@ jobs:
           ./node_modules/.bin/tailwindcss -i client/src/theme.css -o client/dist/assets/index.css --minify
           python3 - <<'PY'
           import os, re, glob
-          js = sorted(glob.glob('client/dist/assets/main-*.js'))
-          if not js:
-              js = sorted(glob.glob('client/dist/assets/*.js'))
+          js = sorted(glob.glob('client/dist/assets/main-*.js')) or sorted(glob.glob('client/dist/assets/*.js'))
           print('js bundle', js)
           html = open('client/index.html', encoding='utf-8').read()
           html = re.sub(r'<script[^>]*src="[^"]*main\.tsx"[^>]*></script>', '<script type="module" src="./' + os.path.relpath(js[0], 'client/dist') + '"></script>', html)
-          if 'manifest' not in html:
-              html = html.replace('</head>', '<link rel="manifest" href="./manifest.webmanifest"><meta name="theme-color" content="#0f766e"><link rel="stylesheet" href="./assets/index.css"></head>')
-          else:
-              html = html.replace('</head>', '<link rel="stylesheet" href="./assets/index.css"></head>')
+          html = html.replace('</head>', '<link rel="manifest" href="./manifest.webmanifest"><meta name="theme-color" content="#0f766e"><link rel="stylesheet" href="./assets/index.css"></head>')
           assert '.tsx' not in html, html
           open('client/dist/index.html', 'w', encoding='utf-8').write(html)
           open('client/dist/404.html', 'w', encoding='utf-8').write(html)
-          # fix absolute subpath-unsafe refs in built js/html
           prefixes = ['assets/', 'icons/', 'manifest', 'sw.js', 'service-worker', 'favicon', 'icon', 'logo']
           all_text = ''
           for dp, dns, fns in os.walk('client/dist'):
