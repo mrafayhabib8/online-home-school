@@ -131,7 +131,7 @@ jobs:
           assert '.tsx' not in html and 'data-generated-space-root' in html, html
           open('client/dist/index.html', 'w', encoding='utf-8').write(html)
           open('client/dist/404.html', 'w', encoding='utf-8').write(html)
-          prefixes = ['assets/', 'icons/', 'manifest', 'sw.js', 'service-worker', 'favicon', 'icon', 'logo']
+          prefixes = ['assets/', 'icons/', 'manifest', 'sw.js', 'service-worker', 'favicon', 'icon', 'logo']; import time; swp = 'client/dist/sw.js'; sw = open(swp).read() if os.path.exists(swp) else ''; sw = re.sub(r'ohs-v\d+', 'ohs-' + str(int(time.time())), sw).replace('fetch(req)', "fetch(req,{cache:'no-cache'})"); open(swp, 'w').write(sw) if sw else None; [(lambda s: open(p, 'w').write(s))(open(p).read().replace('"./' + fn, '"./assets/' + fn).replace('"/' + fn, '"./assets/' + fn)) for fn in os.listdir('client/dist/assets') for p in glob.glob('client/dist/assets/*.js')]
           all_text = ''
           for dp, dns, fns in os.walk('client/dist'):
               for fn in fns:
