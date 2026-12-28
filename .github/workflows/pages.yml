@@ -27,7 +27,9 @@ jobs:
           if [ -z "$index" ]; then echo "No index.html found in zip"; find extracted -maxdepth 3 -type f; exit 1; fi
           src=$(dirname "$index")
           cp -a "$src"/. _site/
+          find _site -type f \( -name '*.html' -o -name '*.css' \) -exec sed -i -e 's|="/|="./|g' -e "s|='/|='./|g" -e 's|url(/|url(./|g' {} +
           ls -la _site
+          cat _site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
