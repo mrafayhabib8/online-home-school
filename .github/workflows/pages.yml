@@ -18,18 +18,132 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Extract site from zip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Extract, build and prepare site
         run: |
+          rm -rf extracted _site
           mkdir -p extracted _site
           unzip -q -o online-home-school-github.zip -d extracted
-          index=$(find extracted -iname index.html | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
-          echo "Found index: $index"
-          if [ -z "$index" ]; then echo "No index.html found in zip"; find extracted -maxdepth 3 -type f; exit 1; fi
-          src=$(dirname "$index")
-          cp -a "$src"/. _site/
-          find _site -type f \( -name '*.html' -o -name '*.css' \) -exec sed -i -e 's|="/|="./|g' -e "s|='/|='./|g" -e 's|url(/|url(./|g' {} +
+          echo "=== Extracted tree ==="
+          find extracted -not -path '*/node_modules/*' -maxdepth 4 | sort | head -n 300
+          echo "=== Build config files ==="
+          for f in $(find extracted -maxdepth 4 -not -path '*/node_modules/*' \( -name package.json -o -name 'vite.config.*' -o -name build.mjs -o -name 'manifest*' -o -name 'sw.js' -o -name 'service-worker*' \) | sort); do echo "--- $f"; cat "$f"; echo; done
+          pkg=$(find extracted -name package.json -not -path '*/node_modules/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          if [ -z "$pkg" ]; then echo "No package.json found"; exit 1; fi
+          root=$(dirname "$pkg")
+          echo "Project root: $root"
+          cd "$root"
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund || npm install --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          if grep -q '"build:client"' package.json; then
+            npm run build:client
+          elif ls vite.config.* >/dev/null 2>&1; then
+            npx vite build --base=/online-home-school/
+          elif ls client/vite.config.* >/dev/null 2>&1; then
+            if [ -x node_modules/.bin/vite ]; then node_modules/.bin/vite build --config client/vite.config.ts --base=/online-home-school/ 2>/dev/null || (cd client && ../node_modules/.bin/vite build --base=/online-home-school/); else (cd client && npx vite build --base=/online-home-school/); fi
+          elif [ -f client/build.mjs ]; then
+            node client/build.mjs
+          elif [ -f build.mjs ]; then
+            node build.mjs
+          else
+            npm run build
+          fi
+          cd "$GITHUB_WORKSPACE"
+          echo "=== Build outputs ==="
+          find extracted -not -path '*/node_modules/*' \( -path '*/dist/index.html' -o -path '*/build/index.html' -o -path '*/dist/public/index.html' \) | sort
+          out=$(find extracted -not -path '*/node_modules/*' \( -path '*/dist/index.html' -o -path '*/build/index.html' \) -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
+          if [ -z "$out" ]; then echo "No built dist/build index.html produced"; find extracted -not -path '*/node_modules/*' -maxdepth 5 | sort | tail -n 200; exit 1; fi
+          outdir=$(dirname "$out")
+          echo "Using built output: $outdir"
+          cp -a "$outdir"/. _site/
+          if grep -q '\.tsx' _site/index.html; then echo "Built index still references TSX source"; cat _site/index.html; exit 1; fi
+          python3 - <<'PY'
+          import os, re, json, struct, zlib
+          site = '_site'
+          prefixes = ['assets/', 'icons/', 'images/', 'img/', 'manifest', 'sw.js', 'service-worker', 'registerSW', 'favicon', 'icon', 'logo', 'apple-touch', 'workbox']
+          all_text = ''
+          for dp, dns, fns in os.walk(site):
+              for fn in fns:
+                  p = os.path.join(dp, fn)
+                  if fn.rsplit('.', 1)[-1].lower() in ('html', 'css', 'js', 'json', 'webmanifest'):
+                      try:
+                          s = open(p, encoding='utf-8', errors='ignore').read()
+                      except Exception:
+                          continue
+                      orig = s
+                      for pre in prefixes:
+                          s = s.replace('"/' + pre, '"./' + pre).replace("'/" + pre, "'./" + pre).replace('(/' + pre, '(./' + pre).replace('=/' + pre, '=./' + pre)
+                      if s != orig:
+                          open(p, 'w', encoding='utf-8').write(s)
+                      all_text += s + '\n'
+          def make_png(path, size):
+              raw = b''.join(b'\x00' + bytes([79, 70, 229]) * size for _ in range(size))
+              def chunk(t, d):
+                  c = struct.pack('>I', len(d)) + t + d
+                  return c + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+              png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+              open(path, 'wb').write(png)
+          manifest_name = None
+          for cand in ('manifest.webmanifest', 'manifest.json'):
+              if os.path.exists(os.path.join(site, cand)):
+                  manifest_name = cand
+                  break
+          if manifest_name:
+              mp = os.path.join(site, manifest_name)
+              try:
+                  m = json.load(open(mp, encoding='utf-8'))
+                  if m.get('start_url') in ('/', ''):
+                      m['start_url'] = '.'
+                  if m.get('scope') in ('/', ''):
+                      m['scope'] = './'
+                  for ic in m.get('icons', []):
+                      if isinstance(ic.get('src'), str) and ic['src'].startswith('/') and not ic['src'].startswith('/online-home-school/'):
+                          ic['src'] = ic['src'].lstrip('/')
+                  json.dump(m, open(mp, 'w', encoding='utf-8'))
+              except Exception as e:
+                  print('manifest fix skipped', e)
+          else:
+              icons = []
+              for dp, dns, fns in os.walk(site):
+                  for fn in sorted(fns):
+                      if fn.lower().endswith('.png') and any(k in fn.lower() for k in ('icon', 'logo', '192', '512')):
+                          rel = os.path.relpath(os.path.join(dp, fn), site)
+                          sz = '512x512' if '512' in fn else '192x192' if '192' in fn else 'any'
+                          icons.append({'src': rel, 'sizes': sz, 'type': 'image/png', 'purpose': 'any maskable'})
+              if not any('192' in i['sizes'] for i in icons):
+                  make_png(os.path.join(site, 'icon-192.png'), 192)
+                  icons.append({'src': 'icon-192.png', 'sizes': '192x192', 'type': 'image/png', 'purpose': 'any maskable'})
+              if not any('512' in i['sizes'] for i in icons):
+                  make_png(os.path.join(site, 'icon-512.png'), 512)
+                  icons.append({'src': 'icon-512.png', 'sizes': '512x512', 'type': 'image/png', 'purpose': 'any maskable'})
+              manifest_name = 'manifest.webmanifest'
+              m = {'name': 'Online Home School', 'short_name': 'Home School', 'start_url': '.', 'scope': './', 'display': 'standalone', 'background_color': '#ffffff', 'theme_color': '#4f46e5', 'icons': icons}
+              json.dump(m, open(os.path.join(site, manifest_name), 'w', encoding='utf-8'))
+          has_sw_file = any(os.path.exists(os.path.join(site, n)) for n in ('sw.js', 'service-worker.js'))
+          if not has_sw_file:
+              open(os.path.join(site, 'sw.js'), 'w').write("const C='ohs-v1';self.addEventListener('install',e=>{self.skipWaiting()});self.addEventListener('activate',e=>{e.waitUntil(clients.claim())});self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(fetch(e.request).then(r=>{const c=r.clone();caches.open(C).then(x=>x.put(e.request,c));return r}).catch(()=>caches.match(e.request)))});\n")
+          index_path = os.path.join(site, 'index.html')
+          html = open(index_path, encoding='utf-8').read()
+          if 'rel="manifest"' not in html and "rel='manifest'" not in html:
+              html = html.replace('</head>', '<link rel="manifest" href="./' + manifest_name + '"><meta name="theme-color" content="#4f46e5"></head>')
+          inject = ''
+          if 'serviceWorker' not in all_text:
+              inject += "if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('./sw.js',{scope:'./'}).catch(function(e){console.warn(e)})})}"
+          if 'beforeinstallprompt' not in all_text:
+              inject += "let __ohsPrompt=null;window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();__ohsPrompt=e;var b=document.createElement('button');b.textContent='Install App';b.style.cssText='position:fixed;right:16px;bottom:16px;z-index:99999;padding:12px 18px;border:0;border-radius:999px;background:#4f46e5;color:#fff;font:600 15px system-ui;box-shadow:0 8px 24px rgba(0,0,0,.25);cursor:pointer';b.onclick=async function(){b.remove();if(__ohsPrompt){__ohsPrompt.prompt();await __ohsPrompt.userChoice;__ohsPrompt=null}};document.body.appendChild(b)});"
+          if inject:
+              html = html.replace('</body>', '<script>' + inject + '</script></body>')
+          open(index_path, 'w', encoding='utf-8').write(html)
+          open(os.path.join(site, '404.html'), 'w', encoding='utf-8').write(html)
+          print('PWA manifest:', manifest_name)
+          PY
+          echo "=== _site ==="
           ls -la _site
           cat _site/index.html
+          echo
+          ls _site/*.webmanifest _site/manifest.json _site/sw.js _site/service-worker.js 2>/dev/null || true
+          cat _site/manifest.webmanifest 2>/dev/null || cat _site/manifest.json 2>/dev/null || true
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
