@@ -27,20 +27,17 @@ jobs:
           mkdir -p extracted _site
           unzip -q -o online-home-school-github.zip -d extracted
           cd extracted/online-home-school
-          echo "=== @hatch imports / FIELDS / setupPwa ==="
-          grep -RIn "@hatch" client/src client/build.mjs || true
-          grep -n "FIELDS" client/src/App.tsx | head -n 40 || true
-          grep -n -A 40 "function setupPwa\|setupPwa =" client/src/App.tsx | head -n 80 || true
-          cat client/src/main.tsx
-          cat client/src/api.ts
+          grep -RIn "beforeinstallprompt\|Install" client/src/App.tsx | head -n 40 || true
           python3 - <<'PY'
           import json, os, re
           names = set()
           subs = set()
+          app = ''
           for dp, dns, fns in os.walk('client/src'):
               for fn in fns:
                   if fn.rsplit('.', 1)[-1] in ('ts', 'tsx', 'js', 'jsx'):
                       s = open(os.path.join(dp, fn), encoding='utf-8', errors='ignore').read()
+                      app += s + '\n'
                       for m in re.finditer(r"import\s+(?:type\s+)?(\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+['\"](@hatch/[^'\"]+)['\"]", s):
                           subs.add(m.group(2))
                           inner = m.group(1).strip('{}')
@@ -48,7 +45,6 @@ jobs:
                               part = part.strip().replace('type ', '')
                               if part:
                                   names.add(part.split(' as ')[0].strip())
-          print('hatch subpaths', subs)
           print('hatch names', names)
           os.makedirs('hatch-stub', exist_ok=True)
           stub = """
@@ -85,7 +81,11 @@ jobs:
               if n not in known and re.match(r'^[A-Za-z_$][\w$]*$', n):
                   stub += 'export const ' + n + ' = __stub;\n'
           open('hatch-stub/index.js', 'w').write(stub)
-          open('hatch-stub/fields.js', 'w').write('export function actionFields(){ return {}; } export default actionFields;\n')
+          fields = {}
+          for a, b in re.findall(r'FIELDS\.(\w+)\.(\w+)', app):
+              fields.setdefault(a, {})[b] = {'name': b}
+          print('fields', fields)
+          open('hatch-stub/fields.js', 'w').write('export function actionFields(){ return ' + json.dumps(fields) + '; } export default actionFields;\n')
           open('hatch-stub/build.js', 'w').write('export async function buildClient(){ throw new Error("stub"); } export default buildClient;\n')
           exports = {'.': './index.js', './build': './build.js', './client': './index.js', './server': './index.js', './fields': './fields.js'}
           for s in subs:
@@ -126,8 +126,9 @@ jobs:
           print('js bundle', js)
           html = open('client/index.html', encoding='utf-8').read()
           html = re.sub(r'<script[^>]*src="[^"]*main\.tsx"[^>]*></script>', '<script type="module" src="./' + os.path.relpath(js[0], 'client/dist') + '"></script>', html)
-          html = html.replace('</head>', '<link rel="manifest" href="./manifest.webmanifest"><meta name="theme-color" content="#0f766e"><link rel="stylesheet" href="./assets/index.css"></head>')
-          assert '.tsx' not in html, html
+          html = html.replace('<div id="root">', '<div id="root" data-generated-space-root>')
+          html = html.replace('</head>', '<link rel="manifest" href="./manifest.webmanifest"><meta name="theme-color" content="#0f766e"><link rel="stylesheet" href="./assets/index.css"><script>addEventListener("error",function(e){var r=document.querySelector("[data-generated-space-root]");if(r&&!r.childNodes.length){r.innerHTML="<pre style=\\"padding:24px;white-space:pre-wrap\\">"+String(e.message||e.error)+"</pre>"}})</script></head>')
+          assert '.tsx' not in html and 'data-generated-space-root' in html, html
           open('client/dist/index.html', 'w', encoding='utf-8').write(html)
           open('client/dist/404.html', 'w', encoding='utf-8').write(html)
           prefixes = ['assets/', 'icons/', 'manifest', 'sw.js', 'service-worker', 'favicon', 'icon', 'logo']
@@ -145,11 +146,16 @@ jobs:
                       all_text += s
           print('has serviceWorker', 'serviceWorker' in all_text)
           print('has beforeinstallprompt', 'beforeinstallprompt' in all_text)
+          inject = ''
           if 'serviceWorker' not in all_text:
-              html = open('client/dist/index.html', encoding='utf-8').read()
-              html = html.replace('</body>', "<script>if('serviceWorker' in navigator){addEventListener('load',()=>navigator.serviceWorker.register('./sw.js',{scope:'./'}))}</script></body>")
-              open('client/dist/index.html', 'w', encoding='utf-8').write(html)
-              open('client/dist/404.html', 'w', encoding='utf-8').write(html)
+              inject += "if('serviceWorker' in navigator){addEventListener('load',function(){navigator.serviceWorker.register('./sw.js',{scope:'./'})})}"
+          if 'beforeinstallprompt' not in all_text:
+              inject += "let __p=null;addEventListener('beforeinstallprompt',function(e){e.preventDefault();__p=e;var b=document.createElement('button');b.textContent='Install App';b.style.cssText='position:fixed;right:16px;bottom:16px;z-index:99999;padding:12px 18px;border:0;border-radius:999px;background:#0f766e;color:#fff;font:600 15px system-ui;box-shadow:0 8px 24px rgba(0,0,0,.25);cursor:pointer';b.onclick=async function(){b.remove();if(__p){__p.prompt();await __p.userChoice;__p=null}};document.body.appendChild(b)});"
+          if inject:
+              for name in ('index.html', '404.html'):
+                  p = os.path.join('client/dist', name)
+                  h = open(p, encoding='utf-8').read().replace('</body>', '<script>' + inject + '</script></body>')
+                  open(p, 'w', encoding='utf-8').write(h)
           PY
           echo "=== dist ==="
           find client/dist -type f | sort
